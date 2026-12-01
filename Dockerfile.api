@@ -1,0 +1,69 @@
+# ECDAT API image for Cloud Run.
+# The React dashboard is deployed separately on Cloudflare Pages.
+# The runtime image is x86_64 (Cloud Run's default architecture).
+
+ARG PYTHON_VERSION=3.11-slim-bookworm
+FROM python:${PYTHON_VERSION} AS builder
+
+ENV PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    VIRTUAL_ENV=/venv \
+    PATH="/venv/bin:$PATH"
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential cmake ninja-build git ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN python -m venv /venv
+WORKDIR /build
+
+COPY bin/wheels/ /build/wheels/
+COPY scanner/requirements.txt /build/requirements.txt
+RUN /venv/bin/pip install --find-links /build/wheels -r /build/requirements.txt
+
+COPY api/requirements.txt /build/api-requirements.txt
+RUN /venv/bin/pip install -r /build/api-requirements.txt
+
+
+FROM python:${PYTHON_VERSION} AS runtime
+
+ARG SYFT_VERSION=1.15.0
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PATH="/venv/bin:$PATH" \
+    OQS_INSTALL_PATH=/opt/oqs \
+    SEMGREP_BIN=/venv/bin/semgrep \
+    SYFT_BIN=/usr/local/bin/syft \
+    OUTPUT_DIR=/tmp/ecdat-output \
+    SCANNER_RULES_PATH=/app/scanner/rules \
+    PYTHONPATH=/app \
+    UI_DIR=/app/no-public-ui \
+    Z_ESTIMATE=15
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates curl git \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=builder /venv /venv
+COPY bin/liboqs/ /opt/oqs/
+COPY scanner/ /app/scanner/
+COPY api/ /app/api/
+
+# bin/syft is intentionally gitignored in this repository. Download the
+# matching official Linux AMD64 release during the container build instead.
+RUN curl -fsSL \
+      "https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}/syft_${SYFT_VERSION}_linux_amd64.tar.gz" \
+      -o /tmp/syft.tar.gz \
+    && tar -xzf /tmp/syft.tar.gz -C /tmp syft \
+    && install -m 0755 /tmp/syft /usr/local/bin/syft \
+    && rm -f /tmp/syft.tar.gz /tmp/syft
+
+WORKDIR /app
+RUN mkdir -p /tmp/ecdat-output
+
+EXPOSE 8080
+
+# Cloud Run injects PORT. The API serves no frontend here; Cloudflare Pages
+# serves the UI and proxies /api/* and /health to this service.
+CMD ["sh", "-c", "exec /venv/bin/uvicorn api.src.main:app --host 0.0.0.0 --port ${PORT:-8080} --log-level info"]
