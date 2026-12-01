@@ -1,0 +1,8 @@
+name = "ecdat-demo"
+compatibility_date = "2026-12-01"
+pages_build_output_dir = "./ui/dist"
+
+# Used by the Pages Function to enforce a per-IP cooldown on demo scans.
+[[kv_namespaces]]
+binding = "DEMO_LIMITS"
+id = "8a4febd0ee3d409098d59f162cf4237a"
